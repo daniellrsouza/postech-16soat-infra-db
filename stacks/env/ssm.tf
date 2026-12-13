@@ -4,11 +4,15 @@ locals {
     "db-name"        = local.db_name
     "db-app-user"    = local.app_user
     "db-lambda-user" = local.lambda_user
+    # Fase 4: billing-service (lido pelo pipeline do repo do serviço).
+    "billing-db-name" = local.billing_db_name
+    "billing-db-user" = local.billing_user
   }
   ssm_secrets = {
-    "db-app-password"    = random_password.app.result
-    "db-lambda-password" = random_password.lambda.result
-    "jwt-secret"         = random_password.jwt.result
+    "db-app-password"     = random_password.app.result
+    "db-lambda-password"  = random_password.lambda.result
+    "jwt-secret"          = random_password.jwt.result
+    "billing-db-password" = random_password.billing.result
   }
 }
 

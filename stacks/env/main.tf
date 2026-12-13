@@ -19,6 +19,11 @@ locals {
   app_user    = "app_${var.environment}"
   lambda_user = "lambda_${var.environment}"
 
+  # Fase 4 (D5): mesmo RDS, database e usuário próprios do billing-service.
+  # O os-service continua com o database e o usuário acima.
+  billing_db_name = "billing_${var.environment}"
+  billing_user    = "billing_${var.environment}"
+
   # Papel de grupo (vale para a instância toda): a migration da aplicação dá
   # SELECT em clientes para ele; o isolamento entre ambientes vem do CONNECT.
   read_clientes_role = "leitura_clientes"
@@ -39,6 +44,11 @@ resource "random_password" "lambda" {
 }
 
 # JWT_SECRET do ambiente: compartilhado por Lambda e aplicação (HS256, D6).
+resource "random_password" "billing" {
+  length  = 32
+  special = false
+}
+
 resource "random_password" "jwt" {
   length  = 48
   special = false
@@ -64,6 +74,9 @@ resource "kubernetes_secret_v1" "bootstrap" {
     LAMBDA_PASSWORD = random_password.lambda.result
     READ_ROLE       = local.read_clientes_role
     ADMIN_DB        = local.admin_db
+    BILLING_DB      = local.billing_db_name
+    BILLING_USER    = local.billing_user
+    BILLING_PASS    = random_password.billing.result
   }
 }
 
@@ -72,7 +85,7 @@ resource "kubernetes_secret_v1" "bootstrap" {
 resource "kubernetes_job_v1" "bootstrap" {
   metadata {
     # O nome muda quando o script ou as senhas mudam, forçando nova execução.
-    name      = "db-bootstrap-${substr(sha256("${local.script}${random_password.app.result}${random_password.lambda.result}"), 0, 8)}"
+    name      = "db-bootstrap-${substr(sha256("${local.script}${random_password.app.result}${random_password.lambda.result}${random_password.billing.result}"), 0, 8)}"
     namespace = var.environment
   }
 
@@ -120,7 +133,8 @@ locals {
     set -eu
     psql -v ON_ERROR_STOP=1 \
       -v db="$DB_NAME" -v app_user="$APP_USER" -v app_pass="$APP_PASSWORD" \
-      -v lambda_user="$LAMBDA_USER" -v lambda_pass="$LAMBDA_PASSWORD" -v read_role="$READ_ROLE"       -v admin_db="$ADMIN_DB" <<'SQL'
+      -v lambda_user="$LAMBDA_USER" -v lambda_pass="$LAMBDA_PASSWORD" -v read_role="$READ_ROLE"       -v admin_db="$ADMIN_DB" \
+      -v billing_db="$BILLING_DB" -v billing_user="$BILLING_USER" -v billing_pass="$BILLING_PASS" <<'SQL'
     SELECT format('CREATE ROLE %I NOLOGIN', :'read_role')
       WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'read_role') \gexec
     SELECT format('CREATE ROLE %I LOGIN', :'app_user')
@@ -142,7 +156,21 @@ locals {
     \c :"db"
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
     GRANT USAGE ON SCHEMA public TO :"read_role";
+    -- Fase 4 (D5): database do billing-service, isolado do os-service. Só o
+    -- usuário do billing conecta nele; o do os-service não tem CONNECT.
+    \c postgres
+    SELECT format('CREATE ROLE %I LOGIN', :'billing_user')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'billing_user') \gexec
+    ALTER ROLE :"billing_user" WITH LOGIN PASSWORD :'billing_pass';
+    GRANT :"billing_user" TO CURRENT_USER;
+    SELECT format('CREATE DATABASE %I OWNER %I', :'billing_db', :'billing_user')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'billing_db') \gexec
+    ALTER DATABASE :"billing_db" OWNER TO :"billing_user";
+    REVOKE ALL ON DATABASE :"billing_db" FROM PUBLIC;
+    GRANT CONNECT ON DATABASE :"billing_db" TO :"billing_user";
+    \c :"billing_db"
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
     SQL
-    echo "bootstrap ok: $DB_NAME"
+    echo "bootstrap ok: $DB_NAME, $BILLING_DB"
   EOT
 }
